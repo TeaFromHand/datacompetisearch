@@ -118,7 +118,7 @@ Trả về JSON duy nhất với các trường:
 """
     try:
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
@@ -169,10 +169,13 @@ def main():
             continue
 
         analysis = analyze_with_gemini(item)
-        # Lưu URL vào DB dù liên quan hay không để lần sau không gọi Gemini lặp lại
+        if not analysis:
+            continue
+
+        # Chỉ lưu URL vào DB khi Gemini đã phân tích thành công
         mark_seen(conn, url, item["title"])
 
-        if not analysis or not analysis.get("is_relevant"):
+        if not analysis.get("is_relevant"):
             continue
 
         msg = (
