@@ -154,6 +154,7 @@ Trả về JSON array (mảng JSON) chỉ gồm các mục phù hợp. Mọi n�
 - "type": ghi ngắn gọn 1 trong các nhãn: "Website gốc / Nền tảng", "Bài đăng MXH", hoặc "Tin báo chí"
 - "deadline": hạn đăng ký nếu thấy trong mô tả, không rõ thì ghi "Chưa rõ"
 - "summary": tóm tắt 1-2 câu bằng tiếng Việt (quy mô, đối tượng, giải thưởng nếu có)
+- "deadline_iso": nếu xác định được ngày hết hạn đăng ký, quy đổi sang định dạng YYYY-MM-DD (nếu không rõ ngày cụ thể thì trả về null). Hôm nay là {today_str}. TUYỆT ĐỐI không chọn cuộc thi có hạn đăng ký trước ngày {today_str}.
 
 Nếu không có mục nào phù hợp, trả về [].
 """
@@ -273,6 +274,12 @@ def main():
             if norm_name in sent_names_in_run or is_name_seen(conn, f"NAME::{norm_name}"):
                 continue
 
+            today_str = datetime.now().strftime("%Y-%m-%d")
+            deadline_iso = res.get("deadline_iso")
+            if deadline_iso and isinstance(deadline_iso, str) and len(deadline_iso) == 10:
+                if deadline_iso < today_str:
+                    continue  # Chặn cứng 100% các cuộc thi đã quá hạn
+                    
             entry = (item, res, comp_name, norm_name)
             if res.get("region") == "VN":
                 vn_results.append(entry)
