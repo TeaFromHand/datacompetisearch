@@ -47,18 +47,21 @@ def mark_seen(conn, url: str, title: str):
 
 
 # ---------- 2. Nguồn thu thập (RSS + Serper) ----------
-def fetch_from_google_alerts(rss_url: str) -> list[dict]:
-    if not rss_url:
+def fetch_from_google_alerts(rss_urls_str: str) -> list[dict]:
+    if not rss_urls_str:
         return []
-    feed = feedparser.parse(rss_url)
     items = []
-    for entry in feed.entries:
-        items.append({
-            "title": entry.get("title", ""),
-            "url": entry.get("link", ""),
-            "snippet": entry.get("summary", ""),
-            "source": "Google Alerts RSS",
-        })
+    # Tách chuỗi theo dấu phẩy để lấy danh sách tất cả các link RSS
+    urls = [u.strip() for u in rss_urls_str.split(",") if u.strip()]
+    for rss_url in urls:
+        feed = feedparser.parse(rss_url)
+        for entry in feed.entries:
+            items.append({
+                "title": entry.get("title", ""),
+                "url": entry.get("link", ""),
+                "snippet": entry.get("summary", ""),
+                "source": "Google Alerts RSS",
+            })
     return items
 
 
