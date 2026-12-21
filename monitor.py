@@ -125,13 +125,14 @@ def analyze_batch_with_gemini(items: list[dict]) -> list[dict]:
 
     prompt = f"""
 Hôm nay là ngày {today_str}.
-Bạn là trợ lý săn cuộc thi Data Science, AI, Machine Learning, Hackathon tại Việt Nam hoặc khu vực/quốc tế (online hoặc Đông Nam Á) cho sinh viên/dev Việt Nam.
+Bạn là trợ lý săn cuộc thi Data Science, AI, Machine Learning, Hackathon tại Việt Nam hoặc khu vực/quốc tế (online hoặc Đông Nam Á) DÀNH CHO SINH VIÊN ĐẠI HỌC, NGƯỜI ĐI LÀM HOẶC DEV.
 Đầu vào có thể bằng BẤT KỲ ngôn ngữ nào (Việt, Anh, Malay, Trung, Nhật...).
 
 Hãy đọc {len(items)} kết quả dưới đây và CHỈ CHỌN các cuộc thi ĐANG MỞ ĐƠN hoặc SẮP DIỄN RA:
 - Ưu tiên cao nhất: Link website chính thức của cuộc thi, nền tảng (Devpost, Kaggle, Unstop, DoraHacks), hoặc bài đăng mở đơn trên Facebook/LinkedIn.
-- Có thể giữ lại bài báo nếu bài đó giới thiệu cuộc thi sắp mở đơn/đang nhận đăng ký.
+- Nếu trong danh sách có NHIỀU BÀI viết về CÙNG 1 CUỘC THI, CHỈ CHỌN DUY NHẤT 1 bài tốt nhất (ưu tiên: Website gốc/Nền tảng > Bài đăng MXH > Tin báo chí).
 - LOẠI BỎ hoàn toàn:
+  * Cuộc thi CHỈ dành cho học sinh phổ thông (THCS, THPT, lớp 10, 11, 12, high school, K-12, kids, teen).
   * Tin tổng kết, trao giải, vinh danh, thí sinh thắng giải, bài viết về cuộc thi đã kết thúc.
   * Tin tức công nghệ chung, PR khóa học, hợp tác doanh nghiệp, cuộc thi không liên quan Data/AI.
   * Cuộc thi có hạn đăng ký trước ngày {today_str}.
@@ -219,6 +220,8 @@ def main():
 
     # Lọc trùng URL trong cùng 1 lần chạy và bỏ qua URL đã lưu trong DB
     seen_in_run = set()
+    # Lưu tạm các tên đã gửi trong lần chạy hiện tại (chuẩn hóa chữ thường)
+    sent_names_in_run = set()
     candidates = []
     for item in raw_items:
         url = item["url"]
@@ -256,6 +259,11 @@ def main():
             )
             send_telegram_message(msg)
             new_count += 1
+            comp_name = res.get("name", item["title"]).strip()
+            norm_name = "".join(c for c in comp_name.lower() if c.isalnum())
+            if norm_name in sent_names_in_run:
+                continue
+            sent_names_in_run.add(norm_name)
 
         if i + BATCH_SIZE < len(candidates):
             time.sleep(2)
