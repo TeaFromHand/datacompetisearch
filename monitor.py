@@ -21,7 +21,7 @@ DB_PATH = "competitions.db"
 client = genai.Client(api_key=GEMINI_API_KEY)
 
 
-# ---------- 1. SQLite: Chống trùng lặp ----------
+# ---------- 1. SQLite: Chống trùng theo cả URL và Tên cuộc thi ----------
 def init_db():
     conn = sqlite3.connect(DB_PATH)
     conn.execute("""
@@ -37,6 +37,13 @@ def init_db():
 
 def is_seen(conn, url: str) -> bool:
     cur = conn.execute("SELECT 1 FROM seen_urls WHERE url = ?", (url,))
+    return cur.fetchone() is not None
+
+
+def is_name_seen(conn, norm_name: str) -> bool:
+    if not norm_name:
+        return False
+    cur = conn.execute("SELECT 1 FROM seen_urls WHERE title = ?", (norm_name,))
     return cur.fetchone() is not None
 
 
@@ -77,7 +84,7 @@ def fetch_from_serper(search_configs: list[dict]) -> list[dict]:
     for cfg in search_configs:
         payload = {
             "q": cfg["q"],
-            "tbs": "qdr:m",  # Chỉ lấy bài viết/sự kiện cập nhật trong 1 tháng gần nhất
+            "tbs": "qdr:m",  # Chỉ lấy bài viết/sự kiện trong 1 tháng gần nhất
             "num": 10,
         }
         if cfg.get("gl"):
@@ -108,7 +115,7 @@ def fetch_from_serper(search_configs: list[dict]) -> list[dict]:
     return items
 
 
-# ---------- 3. Gemini Batching: Lọc thông minh, đa ngôn ngữ, ưu tiên link gốc ----------
+# ---------- 3. Gemini Batching: Lọc thông minh, phân loại VN/INTL, gộp trùng ----------
 def analyze_batch_with_gemini(items: list[dict]) -> list[dict]:
     if not items:
         return []
@@ -143,6 +150,7 @@ Danh sách:
 Trả về JSON array (mảng JSON) chỉ gồm các mục phù hợp. Mọi nội dung phải DỊCH SANG TIẾNG VIỆT. Mỗi phần tử gồm:
 - "index": số nguyên (chỉ số [i])
 - "name": tên cuộc thi (giữ nguyên tên gốc nếu là tên riêng tiếng Anh)
+- "region": ghi "VN" nếu cuộc thi tổ chức tại Việt Nam hoặc dành riêng cho sinh viên/dev Việt Nam; ghi "INTL" nếu là cuộc thi quốc tế/khu vực (Devpost, Unstop, DoraHacks, Malaysia, Singapore, online global...)
 - "type": ghi ngắn gọn 1 trong các nhãn: "Website gốc / Nền tảng", "Bài đăng MXH", hoặc "Tin báo chí"
 - "deadline": hạn đăng ký nếu thấy trong mô tả, không rõ thì ghi "Chưa rõ"
 - "summary": tóm tắt 1-2 câu bằng tiếng Việt (quy mô, đối tượng, giải thưởng nếu có)
@@ -186,26 +194,33 @@ def send_telegram_message(text: str):
 def main():
     conn = init_db()
 
-    # Cấu hình truy vấn đa ngôn ngữ + MXH + Nền tảng cuộc thi
+    # Cấu hình truy vấn: ưu tiên nguồn Việt Nam trước
     search_configs = [
-        # 1. Tìm trực tiếp bài đăng MXH tiếng Việt (Facebook)
+        # 1. Website gốc / trang sự kiện tại Việt Nam
+        {
+            "label": "Website (VN)",
+            "q": '("cuộc thi" OR "hackathon") ("AI" OR "Data Science" OR "Phân tích dữ liệu") ("đăng ký" OR "mở đơn") "Việt Nam"',
+            "gl": "vn",
+            "hl": "vi",
+        },
+        # 2. Bài đăng MXH tiếng Việt (Facebook)
         {
             "label": "Facebook (VN)",
             "q": 'site:facebook.com ("cuộc thi" OR "hackathon") ("AI" OR "Data") ("mở đơn" OR "đăng ký")',
             "gl": "vn",
             "hl": "vi",
         },
-        # 2. Tìm trực tiếp trên LinkedIn (Việt Nam & Đông Nam Á)
+        # 3. LinkedIn (Việt Nam & Đông Nam Á)
         {
             "label": "LinkedIn",
             "q": 'site:linkedin.com/posts ("hackathon" OR "AI competition" OR "data challenge") ("Vietnam" OR "Southeast Asia" OR "online") ("register" OR "apply")',
         },
-        # 3. Tìm thẳng website gốc/nền tảng quốc tế (Devpost, Unstop, DoraHacks)
+        # 4. Nền tảng quốc tế (Devpost, Unstop, DoraHacks)
         {
             "label": "Devpost / Nền tảng",
             "q": '(site:devpost.com OR site:unstop.com OR site:dorahacks.io) ("AI" OR "Data Science" OR "Machine Learning") hackathon',
         },
-        # 4. Tìm cuộc thi khu vực Đông Nam Á / Quốc tế bằng tiếng Anh
+        # 5. Cuộc thi khu vực Đông Nam Á / Quốc tế
         {
             "label": "Quốc tế / SEA",
             "q": '("AI hackathon" OR "data science competition") ("Malaysia" OR "Singapore" OR "Vietnam" OR "global" OR "online") ("register" OR "deadline")',
@@ -216,12 +231,10 @@ def main():
     serper_items = fetch_from_serper(search_configs)
     print(f"[Debug] RSS: {len(rss_items)} | Serper: {len(serper_items)}")
 
-    raw_items = serper_items + rss_items  # Ưu tiên kết quả từ Serper trước
+    raw_items = serper_items + rss_items
 
     # Lọc trùng URL trong cùng 1 lần chạy và bỏ qua URL đã lưu trong DB
     seen_in_run = set()
-    # Lưu tạm các tên đã gửi trong lần chạy hiện tại (chuẩn hóa chữ thường)
-    sent_names_in_run = set()
     candidates = []
     for item in raw_items:
         url = item["url"]
@@ -232,13 +245,16 @@ def main():
 
     print(f"Còn {len(candidates)} bài mới cần AI phân tích.")
 
-    new_count = 0
+    vn_results = []
+    intl_results = []
+    sent_names_in_run = set()
     BATCH_SIZE = 20
+
     for i in range(0, len(candidates), BATCH_SIZE):
         batch = candidates[i:i + BATCH_SIZE]
         selected = analyze_batch_with_gemini(batch)
 
-        # Lưu DB sau khi AI xử lý xong lô
+        # Lưu URL đã quét vào DB
         for item in batch:
             mark_seen(conn, item["url"], item["title"])
 
@@ -248,27 +264,44 @@ def main():
             idx = res.get("index")
             if idx is None or not isinstance(idx, int) or not (0 <= idx < len(batch)):
                 continue
+
             item = batch[idx]
-            msg = (
-                f"🏆 <b>{res.get('name', item['title'])}</b>\n"
-                f"🏷 <b>Loại:</b> {res.get('type', item['source'])}\n"
-                f"⏰ <b>Hạn đăng ký:</b> {res.get('deadline', 'Chưa rõ')}\n"
-                f"📝 <b>Tóm tắt:</b> {res.get('summary', '')}\n"
-                f"🔎 <i>Nguồn: {item['source']}</i>\n"
-                f"🔗 <a href=\"{item['url']}\">Xem chi tiết & đăng ký</a>"
-            )
-            send_telegram_message(msg)
-            new_count += 1
             comp_name = res.get("name", item["title"]).strip()
             norm_name = "".join(c for c in comp_name.lower() if c.isalnum())
-            if norm_name in sent_names_in_run:
+
+            # Chống trùng tên cả trong lần chạy này lẫn các lần chạy trước
+            if norm_name in sent_names_in_run or is_name_seen(conn, f"NAME::{norm_name}"):
                 continue
-            sent_names_in_run.add(norm_name)
+
+            entry = (item, res, comp_name, norm_name)
+            if res.get("region") == "VN":
+                vn_results.append(entry)
+            else:
+                intl_results.append(entry)
 
         if i + BATCH_SIZE < len(candidates):
             time.sleep(2)
 
-    print(f"Hoàn tất! Đã gửi {new_count} cuộc thi mới về Telegram.")
+    # Quy tắc: Có cuộc thi VN thì CHỈ gửi VN; không có VN thì mới gửi tối đa 2 cuộc thi quốc tế
+    final_list = vn_results if vn_results else intl_results[:2]
+
+    new_count = 0
+    for item, res, comp_name, norm_name in final_list:
+        flag = "🇻🇳" if res.get("region") == "VN" else "🌍"
+        msg = (
+            f"{flag} <b>{comp_name}</b>\n"
+            f"🏷 <b>Loại:</b> {res.get('type', item['source'])}\n"
+            f"⏰ <b>Hạn đăng ký:</b> {res.get('deadline', 'Chưa rõ')}\n"
+            f"📝 <b>Tóm tắt:</b> {res.get('summary', '')}\n"
+            f"🔎 <i>Nguồn: {item['source']}</i>\n"
+            f"🔗 <a href=\"{item['url']}\">Xem chi tiết & đăng ký</a>"
+        )
+        send_telegram_message(msg)
+        sent_names_in_run.add(norm_name)
+        mark_seen(conn, f"name://{norm_name}", f"NAME::{norm_name}")
+        new_count += 1
+
+    print(f"Hoàn tất! (VN: {len(vn_results)} | Quốc tế: {len(intl_results)}) -> Đã gửi {new_count} cuộc thi.")
     conn.close()
 
 
