@@ -1,3 +1,4 @@
+import time
 import os
 import sqlite3
 import json
@@ -169,10 +170,11 @@ def main():
             continue
 
         analysis = analyze_with_gemini(item)
+        time.sleep(5)  # Nghỉ 5 giây để không vượt giới hạn 15 request/phút của Free Tier
+
         if not analysis:
             continue
 
-        # Chỉ lưu URL vào DB khi Gemini đã phân tích thành công
         mark_seen(conn, url, item["title"])
 
         if not analysis.get("is_relevant"):
