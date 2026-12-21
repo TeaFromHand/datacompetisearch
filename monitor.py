@@ -154,8 +154,7 @@ Trả về JSON array (mảng JSON) chỉ gồm các mục phù hợp. Mọi n�
 - "type": ghi ngắn gọn 1 trong các nhãn: "Website gốc / Nền tảng", "Bài đăng MXH", hoặc "Tin báo chí"
 - "deadline": hạn đăng ký nếu thấy trong mô tả, không rõ thì ghi "Chưa rõ"
 - "summary": tóm tắt 1-2 câu bằng tiếng Việt (quy mô, đối tượng, giải thưởng nếu có)
-- "deadline_iso": nếu xác định được ngày hết hạn đăng ký, quy đổi sang định dạng YYYY-MM-DD (nếu không rõ ngày cụ thể thì trả về null). Hôm nay là {today_str}. TUYỆT ĐỐI không chọn cuộc thi có hạn đăng ký trước ngày {today_str}.
-
+- "deadline_iso": quy đổi hạn đăng ký sang định dạng YYYY-MM-DD (nếu bài chỉ ghi ngày/tháng như "12/12" không ghi năm thì mặc định hiểu là năm hiện tại 2026). Nếu thực sự không có bất kỳ thông tin ngày tháng nào thì trả về null.
 Nếu không có mục nào phù hợp, trả về [].
 """
     try:
@@ -309,6 +308,7 @@ def main():
         new_count += 1
 
     print(f"Hoàn tất! (VN: {len(vn_results)} | Quốc tế: {len(intl_results)}) -> Đã gửi {new_count} cuộc thi.")
+    print(f"[AI] {comp_name} | region={res.get('region')} | deadline={res.get('deadline')} | iso={deadline_iso}")
     conn.close()
 
 
