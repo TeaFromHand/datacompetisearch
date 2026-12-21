@@ -127,6 +127,12 @@ Trả về JSON duy nhất với các trường:
             ),
         )
         result = json.loads(response.text)
+        # Nếu Gemini trả về dạng list [{...}] thì lấy phần tử đầu tiên
+        if isinstance(result, list):
+            result = result[0] if result else None
+        # Nếu vẫn không phải dict thì bỏ qua an toàn
+        if not isinstance(result, dict):
+            return None
         return result
     except Exception as e:
         print(f"[Gemini] Lỗi phân tích '{item['title']}': {e}")
