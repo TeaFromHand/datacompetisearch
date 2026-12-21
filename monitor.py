@@ -149,8 +149,8 @@ def main():
 
     # Bạn có thể tùy chỉnh từ khóa tìm kiếm tại đây
     queries = [
-        'cuộc thi "AI" OR "Data Science" OR "Hackathon" Việt Nam mở đơn',
-        '"Data" competition OR hackathon Vietnam 2026 2027 đăng ký',
+        'cuộc thi "AI" OR "Data" OR "Hackathon" Việt Nam',
+        'hackathon AI Data Science Vietnam 2026 2027',
     ]
 
     raw_items = []
