@@ -2,7 +2,7 @@ name: Scan Data/AI Competitions
 
 on:
   schedule:
-    - cron: '0 1 * * *' # Chạy lúc 8:00 sáng giờ Việt Nam (UTC+7) mỗi ngày
+    - cron: '0 1 * * *'
   workflow_dispatch:
 
 jobs:
