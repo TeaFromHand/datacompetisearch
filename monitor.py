@@ -75,7 +75,7 @@ def fetch_from_serper(queries: list[str]) -> list[dict]:
             "q": q,
             "gl": "vn",
             "hl": "vi",
-            "tbs": "qdr:w",  # Chỉ lấy kết quả trong 1 tuần gần nhất
+            "tbs": "qdr:m",  # Chỉ lấy kết quả trong 1 tháng gần nhất
             "num": 10,
         }
         resp = requests.post(
@@ -184,6 +184,12 @@ def main():
 
     print(f"Hoàn tất! Đã gửi {new_count} cuộc thi mới về Telegram.")
     conn.close()
+
+    rss_items = fetch_from_google_alerts(GOOGLE_ALERTS_RSS)
+    serper_items = fetch_from_serper(queries)
+    print(f"[Debug] RSS: {len(rss_items)} | Serper: {len(serper_items)}")
+
+    raw_items = rss_items + serper_items
 
 
 if __name__ == "__main__":
