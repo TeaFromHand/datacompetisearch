@@ -1,7 +1,8 @@
-import time
 import os
 import sqlite3
 import json
+import time
+from datetime import datetime
 import requests
 import feedparser
 from dotenv import load_dotenv
@@ -47,12 +48,11 @@ def mark_seen(conn, url: str, title: str):
     conn.commit()
 
 
-# ---------- 2. Nguồn thu thập (RSS + Serper) ----------
+# ---------- 2. Nguồn thu thập: RSS + Serper (Đa ngôn ngữ, MXH, Website gốc) ----------
 def fetch_from_google_alerts(rss_urls_str: str) -> list[dict]:
     if not rss_urls_str:
         return []
     items = []
-    # Tách chuỗi theo dấu phẩy để lấy danh sách tất cả các link RSS
     urls = [u.strip() for u in rss_urls_str.split(",") if u.strip()]
     for rss_url in urls:
         feed = feedparser.parse(rss_url)
@@ -66,7 +66,7 @@ def fetch_from_google_alerts(rss_urls_str: str) -> list[dict]:
     return items
 
 
-def fetch_from_serper(queries: list[str]) -> list[dict]:
+def fetch_from_serper(search_configs: list[dict]) -> list[dict]:
     if not SERPER_API_KEY:
         return []
     items = []
@@ -74,48 +74,79 @@ def fetch_from_serper(queries: list[str]) -> list[dict]:
         "X-API-KEY": SERPER_API_KEY,
         "Content-Type": "application/json",
     }
-    for q in queries:
+    for cfg in search_configs:
         payload = {
-            "q": q,
-            "gl": "vn",
-            "hl": "vi",
-            "tbs": "qdr:m",  # Chỉ lấy kết quả trong 1 tháng gần nhất
+            "q": cfg["q"],
+            "tbs": "qdr:m",  # Chỉ lấy bài viết/sự kiện cập nhật trong 1 tháng gần nhất
             "num": 10,
         }
-        resp = requests.post(
-            "https://google.serper.dev/search",
-            headers=headers,
-            json=payload,
-            timeout=15,
-        )
-        if resp.status_code != 200:
-            print(f"[Serper] Lỗi {resp.status_code} với query '{q}': {resp.text}")
-            continue
-        data = resp.json()
-        for r in data.get("organic", []):
-            items.append({
-                "title": r.get("title", ""),
-                "url": r.get("link", ""),
-                "snippet": r.get("snippet", ""),
-                "source": "Serper Search",
-            })
+        if cfg.get("gl"):
+            payload["gl"] = cfg["gl"]
+        if cfg.get("hl"):
+            payload["hl"] = cfg["hl"]
+
+        try:
+            resp = requests.post(
+                "https://google.serper.dev/search",
+                headers=headers,
+                json=payload,
+                timeout=15,
+            )
+            if resp.status_code != 200:
+                print(f"[Serper] Lỗi {resp.status_code} ({cfg['label']}): {resp.text}")
+                continue
+            data = resp.json()
+            for r in data.get("organic", []):
+                items.append({
+                    "title": r.get("title", ""),
+                    "url": r.get("link", ""),
+                    "snippet": r.get("snippet", ""),
+                    "source": cfg["label"],
+                })
+        except Exception as e:
+            print(f"[Serper] Exception ({cfg['label']}): {e}")
     return items
 
 
-# ---------- 3. Gemini API: Lọc & Tóm tắt ----------
-def analyze_with_gemini(item: dict) -> dict | None:
-    prompt = f"""
-Bạn là trợ lý săn cuộc thi Data Science, AI, Machine Learning, Hackathon tại Việt Nam.
-Hãy phân tích thông tin bài viết sau:
-- Tiêu đề: {item['title']}
-- Mô tả ngắn: {item['snippet']}
-- Link: {item['url']}
+# ---------- 3. Gemini Batching: Lọc thông minh, đa ngôn ngữ, ưu tiên link gốc ----------
+def analyze_batch_with_gemini(items: list[dict]) -> list[dict]:
+    if not items:
+        return []
 
-Trả về JSON duy nhất với các trường:
-- "is_relevant": boolean (true nếu đây thực sự là cuộc thi/hackathon về Data/AI/Tech tại Việt Nam hoặc cho sinh viên/dev Việt Nam; false nếu là tin tức chung, bài PR khóa học, hoặc cuộc thi đã kết thúc từ lâu).
-- "name": string (Tên cuộc thi ngắn gọn).
-- "deadline": string (Hạn đăng ký nếu có trong mô tả, nếu không ghi "Chưa rõ trong snippet").
-- "summary": string (Tóm tắt 1-2 câu về nội dung/đối tượng/giải thưởng).
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    articles_text = ""
+    for i, item in enumerate(items):
+        articles_text += (
+            f"[{i}] Nguồn: {item['source']}\n"
+            f"    Tiêu đề: {item['title']}\n"
+            f"    Mô tả: {item['snippet']}\n"
+            f"    Link: {item['url']}\n"
+        )
+
+    prompt = f"""
+Hôm nay là ngày {today_str}.
+Bạn là trợ lý săn cuộc thi Data Science, AI, Machine Learning, Hackathon tại Việt Nam hoặc khu vực/quốc tế (online hoặc Đông Nam Á) cho sinh viên/dev Việt Nam.
+Đầu vào có thể bằng BẤT KỲ ngôn ngữ nào (Việt, Anh, Malay, Trung, Nhật...).
+
+Hãy đọc {len(items)} kết quả dưới đây và CHỈ CHỌN các cuộc thi ĐANG MỞ ĐƠN hoặc SẮP DIỄN RA:
+- Ưu tiên cao nhất: Link website chính thức của cuộc thi, nền tảng (Devpost, Kaggle, Unstop, DoraHacks), hoặc bài đăng mở đơn trên Facebook/LinkedIn.
+- Có thể giữ lại bài báo nếu bài đó giới thiệu cuộc thi sắp mở đơn/đang nhận đăng ký.
+- LOẠI BỎ hoàn toàn:
+  * Tin tổng kết, trao giải, vinh danh, thí sinh thắng giải, bài viết về cuộc thi đã kết thúc.
+  * Tin tức công nghệ chung, PR khóa học, hợp tác doanh nghiệp, cuộc thi không liên quan Data/AI.
+  * Cuộc thi có hạn đăng ký trước ngày {today_str}.
+
+Danh sách:
+{articles_text}
+
+Trả về JSON array (mảng JSON) chỉ gồm các mục phù hợp. Mọi nội dung phải DỊCH SANG TIẾNG VIỆT. Mỗi phần tử gồm:
+- "index": số nguyên (chỉ số [i])
+- "name": tên cuộc thi (giữ nguyên tên gốc nếu là tên riêng tiếng Anh)
+- "type": ghi ngắn gọn 1 trong các nhãn: "Website gốc / Nền tảng", "Bài đăng MXH", hoặc "Tin báo chí"
+- "deadline": hạn đăng ký nếu thấy trong mô tả, không rõ thì ghi "Chưa rõ"
+- "summary": tóm tắt 1-2 câu bằng tiếng Việt (quy mô, đối tượng, giải thưởng nếu có)
+
+Nếu không có mục nào phù hợp, trả về [].
 """
     try:
         response = client.models.generate_content(
@@ -127,19 +158,13 @@ Trả về JSON duy nhất với các trường:
             ),
         )
         result = json.loads(response.text)
-        # Nếu Gemini trả về dạng list [{...}] thì lấy phần tử đầu tiên
-        if isinstance(result, list):
-            result = result[0] if result else None
-        # Nếu vẫn không phải dict thì bỏ qua an toàn
-        if not isinstance(result, dict):
-            return None
-        return result
+        return result if isinstance(result, list) else []
     except Exception as e:
-        print(f"[Gemini] Lỗi phân tích '{item['title']}': {e}")
-        return None
+        print(f"[Gemini Batch] Lỗi phân tích: {e}")
+        return []
 
 
-# ---------- 4. Telegram Bot: Gửi thông báo ----------
+# ---------- 4. Telegram Bot ----------
 def send_telegram_message(text: str):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
@@ -148,62 +173,95 @@ def send_telegram_message(text: str):
         "parse_mode": "HTML",
         "disable_web_page_preview": False,
     }
-    resp = requests.post(url, json=payload, timeout=15)
-    if resp.status_code != 200:
-        print(f"[Telegram] Lỗi gửi tin: {resp.text}")
+    try:
+        resp = requests.post(url, json=payload, timeout=15)
+        if resp.status_code != 200:
+            print(f"[Telegram] Lỗi gửi tin: {resp.text}")
+    except Exception as e:
+        print(f"[Telegram] Exception: {e}")
 
 
 # ---------- Main Pipeline ----------
 def main():
     conn = init_db()
 
-    # Bạn có thể tùy chỉnh từ khóa tìm kiếm tại đây
-    queries = [
-        'cuộc thi "AI" OR "Data" OR "Hackathon" Việt Nam',
-        'hackathon AI Data Science Vietnam 2026 2027',
+    # Cấu hình truy vấn đa ngôn ngữ + MXH + Nền tảng cuộc thi
+    search_configs = [
+        # 1. Tìm trực tiếp bài đăng MXH tiếng Việt (Facebook)
+        {
+            "label": "Facebook (VN)",
+            "q": 'site:facebook.com ("cuộc thi" OR "hackathon") ("AI" OR "Data") ("mở đơn" OR "đăng ký")',
+            "gl": "vn",
+            "hl": "vi",
+        },
+        # 2. Tìm trực tiếp trên LinkedIn (Việt Nam & Đông Nam Á)
+        {
+            "label": "LinkedIn",
+            "q": 'site:linkedin.com/posts ("hackathon" OR "AI competition" OR "data challenge") ("Vietnam" OR "Southeast Asia" OR "online") ("register" OR "apply")',
+        },
+        # 3. Tìm thẳng website gốc/nền tảng quốc tế (Devpost, Unstop, DoraHacks)
+        {
+            "label": "Devpost / Nền tảng",
+            "q": '(site:devpost.com OR site:unstop.com OR site:dorahacks.io) ("AI" OR "Data Science" OR "Machine Learning") hackathon',
+        },
+        # 4. Tìm cuộc thi khu vực Đông Nam Á / Quốc tế bằng tiếng Anh
+        {
+            "label": "Quốc tế / SEA",
+            "q": '("AI hackathon" OR "data science competition") ("Malaysia" OR "Singapore" OR "Vietnam" OR "global" OR "online") ("register" OR "deadline")',
+        },
     ]
 
-    raw_items = []
-    raw_items.extend(fetch_from_google_alerts(GOOGLE_ALERTS_RSS))
-    raw_items.extend(fetch_from_serper(queries))
+    rss_items = fetch_from_google_alerts(GOOGLE_ALERTS_RSS)
+    serper_items = fetch_from_serper(search_configs)
+    print(f"[Debug] RSS: {len(rss_items)} | Serper: {len(serper_items)}")
 
-    print(f"Đã thu thập {len(raw_items)} kết quả thô.")
+    raw_items = serper_items + rss_items  # Ưu tiên kết quả từ Serper trước
 
-    new_count = 0
+    # Lọc trùng URL trong cùng 1 lần chạy và bỏ qua URL đã lưu trong DB
+    seen_in_run = set()
+    candidates = []
     for item in raw_items:
         url = item["url"]
-        if not url or is_seen(conn, url):
+        if not url or url in seen_in_run or is_seen(conn, url):
             continue
+        seen_in_run.add(url)
+        candidates.append(item)
 
-        analysis = analyze_with_gemini(item)
-        time.sleep(5)  # Nghỉ 5 giây để không vượt giới hạn 15 request/phút của Free Tier
+    print(f"Còn {len(candidates)} bài mới cần AI phân tích.")
 
-        if not analysis:
-            continue
+    new_count = 0
+    BATCH_SIZE = 20
+    for i in range(0, len(candidates), BATCH_SIZE):
+        batch = candidates[i:i + BATCH_SIZE]
+        selected = analyze_batch_with_gemini(batch)
 
-        mark_seen(conn, url, item["title"])
+        # Lưu DB sau khi AI xử lý xong lô
+        for item in batch:
+            mark_seen(conn, item["url"], item["title"])
 
-        if not analysis.get("is_relevant"):
-            continue
+        for res in selected:
+            if not isinstance(res, dict):
+                continue
+            idx = res.get("index")
+            if idx is None or not isinstance(idx, int) or not (0 <= idx < len(batch)):
+                continue
+            item = batch[idx]
+            msg = (
+                f"🏆 <b>{res.get('name', item['title'])}</b>\n"
+                f"🏷 <b>Loại:</b> {res.get('type', item['source'])}\n"
+                f"⏰ <b>Hạn đăng ký:</b> {res.get('deadline', 'Chưa rõ')}\n"
+                f"📝 <b>Tóm tắt:</b> {res.get('summary', '')}\n"
+                f"🔎 <i>Nguồn: {item['source']}</i>\n"
+                f"🔗 <a href=\"{item['url']}\">Xem chi tiết & đăng ký</a>"
+            )
+            send_telegram_message(msg)
+            new_count += 1
 
-        msg = (
-            f"🏆 <b>{analysis.get('name', item['title'])}</b>\n"
-            f"⏰ <b>Hạn đăng ký:</b> {analysis.get('deadline', 'Chưa rõ')}\n"
-            f"📝 <b>Tóm tắt:</b> {analysis.get('summary', '')}\n"
-            f"🔎 <i>Nguồn: {item['source']}</i>\n"
-            f"🔗 <a href=\"{url}\">Xem chi tiết & đăng ký</a>"
-        )
-        send_telegram_message(msg)
-        new_count += 1
+        if i + BATCH_SIZE < len(candidates):
+            time.sleep(2)
 
     print(f"Hoàn tất! Đã gửi {new_count} cuộc thi mới về Telegram.")
     conn.close()
-
-    rss_items = fetch_from_google_alerts(GOOGLE_ALERTS_RSS)
-    serper_items = fetch_from_serper(queries)
-    print(f"[Debug] RSS: {len(rss_items)} | Serper: {len(serper_items)}")
-
-    raw_items = rss_items + serper_items
 
 
 if __name__ == "__main__":
