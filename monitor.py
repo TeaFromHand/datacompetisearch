@@ -5,6 +5,7 @@ import time
 from datetime import datetime
 import requests
 import feedparser
+import difflib
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -40,12 +41,22 @@ def is_seen(conn, url: str) -> bool:
     return cur.fetchone() is not None
 
 
-def is_name_seen(conn, norm_name: str) -> bool:
+def get_seen_names(conn) -> list[str]:
+    cur = conn.execute("SELECT title FROM seen_urls WHERE title LIKE 'NAME::%'")
+    return [row[0].replace("NAME::", "", 1) for row in cur.fetchall()]
+
+def is_similar_name(norm_name: str, seen_names: list[str], threshold: float = 0.75) -> bool:
     if not norm_name:
         return False
-    cur = conn.execute("SELECT 1 FROM seen_urls WHERE title = ?", (norm_name,))
-    return cur.fetchone() is not None
-
+    for old_name in seen_names:
+        # Trùng chuỗi con (ví dụ "aihackathon" nằm trong "vietnamaihackathon2026")
+        if len(norm_name) >= 8 and len(old_name) >= 8:
+            if norm_name in old_name or old_name in norm_name:
+                return True
+        # So khớp độ giống nhau >= 75%
+        if difflib.SequenceMatcher(None, norm_name, old_name).ratio() >= threshold:
+            return True
+    return False
 
 def mark_seen(conn, url: str, title: str):
     conn.execute(
@@ -235,6 +246,7 @@ def main():
 
     # Lọc trùng URL trong cùng 1 lần chạy và bỏ qua URL đã lưu trong DB
     seen_in_run = set()
+    seen_names_db = get_seen_names(conn)
     candidates = []
     for item in raw_items:
         url = item["url"]
@@ -269,8 +281,8 @@ def main():
             comp_name = res.get("name", item["title"]).strip()
             norm_name = "".join(c for c in comp_name.lower() if c.isalnum())
 
-            # Chống trùng tên cả trong lần chạy này lẫn các lần chạy trước
-            if norm_name in sent_names_in_run or is_name_seen(conn, f"NAME::{norm_name}"):
+            if is_similar_name(norm_name, list(sent_names_in_run) + seen_names_db):
+                print(f"[Skip trùng tên] {comp_name}")
                 continue
 
             today_str = datetime.now().strftime("%Y-%m-%d")
