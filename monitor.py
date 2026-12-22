@@ -195,7 +195,7 @@ for attempt in range(3):
                 time.sleep(5 * (attempt + 1))  # Chờ 5s, 10s, 15s rồi thử lại
             else:
                 return None
-    return None
+return None
 
 
 # ---------- 4. Telegram Bot ----------
