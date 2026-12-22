@@ -45,17 +45,26 @@ def get_seen_names(conn) -> list[str]:
     cur = conn.execute("SELECT title FROM seen_urls WHERE title LIKE 'NAME::%'")
     return [row[0].replace("NAME::", "", 1) for row in cur.fetchall()]
 
-def is_similar_name(norm_name: str, seen_names: list[str], threshold: float = 0.75) -> bool:
+def is_similar_name(norm_name: str, raw_name: str, seen_entries: list[tuple[str, str]], threshold: float = 0.6) -> bool:
     if not norm_name:
         return False
-    for old_name in seen_names:
-        # Trùng chuỗi con (ví dụ "aihackathon" nằm trong "vietnamaihackathon2026")
-        if len(norm_name) >= 8 and len(old_name) >= 8:
-            if norm_name in old_name or old_name in norm_name:
+    # Chuẩn hóa: bỏ dấu, viết liền để bắt "Hong Kong" == "Hongkong"
+    compact_new = raw_name.lower().replace(" ", "")
+    words_new = {w.rstrip("s") for w in raw_name.lower().split() if len(w) > 2}
+
+    for old_norm, old_raw in seen_entries:
+        compact_old = old_raw.lower().replace(" ", "")
+        if len(norm_name) >= 8 and len(old_norm) >= 8:
+            if norm_name in old_norm or old_norm in norm_name:
                 return True
-        # So khớp độ giống nhau >= 75%
-        if difflib.SequenceMatcher(None, norm_name, old_name).ratio() >= threshold:
+        if difflib.SequenceMatcher(None, compact_new, compact_old).ratio() >= threshold:
             return True
+        words_old = {w.rstrip("s") for w in old_raw.lower().split() if len(w) > 2}
+        if words_new and words_old:
+            # Kiểm tra xem mọi từ khóa bên ngắn có nằm gần hết trong bên dài không
+            overlap = len(words_new & words_old) / min(len(words_new), len(words_old))
+            if overlap >= 0.7:
+                return True
     return False
 
 def mark_seen(conn, url: str, title: str):
@@ -168,20 +177,25 @@ Trả về JSON array (mảng JSON) chỉ gồm các mục phù hợp. Mọi n�
 - "deadline_iso": quy đổi hạn đăng ký sang định dạng YYYY-MM-DD (nếu bài chỉ ghi ngày/tháng như "12/12" không ghi năm thì mặc định hiểu là năm hiện tại 2026). Nếu thực sự không có bất kỳ thông tin ngày tháng nào thì trả về null.
 Nếu không có mục nào phù hợp, trả về [].
 """
-    try:
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                temperature=0.1,
-            ),
-        )
-        result = json.loads(response.text)
-        return result if isinstance(result, list) else []
-    except Exception as e:
-        print(f"[Gemini Batch] Lỗi phân tích: {e}")
-        return []
+for attempt in range(3):
+        try:
+            response = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.1,
+                ),
+            )
+            result = json.loads(response.text)
+            return result if isinstance(result, list) else []
+        except Exception as e:
+            print(f"[Gemini Batch] Lỗi lần {attempt + 1}: {e}")
+            if "503" in str(e) or "UNAVAILABLE" in str(e) or "429" in str(e):
+                time.sleep(5 * (attempt + 1))  # Chờ 5s, 10s, 15s rồi thử lại
+            else:
+                return None
+    return None
 
 
 # ---------- 4. Telegram Bot ----------
@@ -265,8 +279,11 @@ def main():
     for i in range(0, len(candidates), BATCH_SIZE):
         batch = candidates[i:i + BATCH_SIZE]
         selected = analyze_batch_with_gemini(batch)
+        if selected is None:
+            print("[Warning] Bỏ qua đánh dấu DB cho lô này để lần sau quét lại.")
+            continue
 
-        # Lưu URL đã quét vào DB
+        # Chỉ lưu DB sau khi AI thực sự đọc thành công lô bài
         for item in batch:
             mark_seen(conn, item["url"], item["title"])
 
