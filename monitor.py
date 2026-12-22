@@ -170,7 +170,7 @@ Hãy đọc {len(items)} kết quả dưới đây và CHỈ CHỌN các cuộc 
 - Ưu tiên cao nhất: Link website chính thức của cuộc thi, nền tảng (Devpost, Kaggle, Unstop, DoraHacks), hoặc bài đăng mở đơn trên Facebook/LinkedIn.
 - Nếu trong danh sách có NHIỀU BÀI viết về CÙNG 1 CUỘC THI, CHỈ CHỌN DUY NHẤT 1 bài tốt nhất (ưu tiên: Website gốc/Nền tảng > Bài đăng MXH > Tin báo chí).
 - LOẠI BỎ hoàn toàn:
-  * Cuộc thi CHỈ dành cho học sinh phổ thông (THCS, THPT, lớp 10, 11, 12, high school, K-12, kids, teen).
+  * Cuộc thi CHỈ dành cho học sinh phổ thông (tiểu học, THCS, THPT, lớp 1-12, high school, K-12, kids, teen, junior).
   * Tin tổng kết, trao giải, vinh danh, thí sinh thắng giải, bài viết về cuộc thi đã kết thúc.
   * Tin tức công nghệ chung, PR khóa học, hợp tác doanh nghiệp, cuộc thi không liên quan Data/AI.
   * Cuộc thi có hạn đăng ký trước ngày {today_str}.
@@ -237,14 +237,14 @@ def main():
         # 1. Website gốc / trang sự kiện tại Việt Nam
         {
             "label": "Website (VN)",
-            "q": '("cuộc thi" OR "hackathon") ("AI" OR "Data Science" OR "Phân tích dữ liệu") ("đăng ký" OR "mở đơn") "Việt Nam"',
+            "q": '("cuộc thi" OR "hackathon") ("AI" OR "Data Science" OR "Phân tích dữ liệu") ("đăng ký" OR "mở đơn") "Việt Nam" -"tiểu học" -"THCS" -"THPT" -"học sinh"',
             "gl": "vn",
             "hl": "vi",
         },
         # 2. Bài đăng MXH tiếng Việt (Facebook)
         {
             "label": "Facebook (VN)",
-            "q": 'site:facebook.com ("cuộc thi" OR "hackathon") ("AI" OR "Data") ("mở đơn" OR "đăng ký")',
+            "q": 'site:facebook.com ("cuộc thi" OR "hackathon") ("AI" OR "Data") ("mở đơn" OR "đăng ký") -"tiểu học" -"THCS" -"THPT" -"học sinh" -"lớp 12"',
             "gl": "vn",
             "hl": "vi",
         },
@@ -329,6 +329,7 @@ def main():
                 continue
 
             entry = (item, res, comp_name, norm_name)
+            sent_names_in_run.add((norm_name, comp_name))  # Chặn trùng ngay cho các lô sau
             if res.get("region") == "VN":
                 vn_results.append(entry)
             else:
@@ -352,7 +353,6 @@ def main():
             f"🔗 <a href=\"{item['url']}\">Xem chi tiết & đăng ký</a>"
         )
         send_telegram_message(msg)
-        sent_names_in_run.add((norm_name, comp_name))
         mark_seen(conn, f"name://{norm_name}", f"NAME::{comp_name}")
         new_count += 1
 
