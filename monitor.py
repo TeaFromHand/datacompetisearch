@@ -135,8 +135,7 @@ def fetch_from_serper(search_configs: list[dict]) -> list[dict]:
     return items
 
 
-# ---------- 3. Gemini Batching: Lọc thông minh, phân loại VN/INTL, gộp trùng ----------
-def analyze_batch_with_gemini(items: list[dict]) -> list[dict]:
+def analyze_batch_with_gemini(items: list[dict]) -> list[dict] | None:
     if not items:
         return []
 
@@ -167,17 +166,19 @@ Hãy đọc {len(items)} kết quả dưới đây và CHỈ CHỌN các cuộc 
 Danh sách:
 {articles_text}
 
-Trả về JSON array (mảng JSON) chỉ gồm các mục phù hợp. Mọi nội dung phải DỊCH SANG TIẾNG VIỆT. Mỗi phần tử gồm:
+Trả về JSON array (mảng JSON) chỉ gồm các mục phù hợp. Mọi nội dung mô tả phải DỊCH SANG TIẾNG VIỆT. Mỗi phần tử gồm:
 - "index": số nguyên (chỉ số [i])
-- "name": tên cuộc thi (giữ nguyên tên gốc nếu là tên riêng tiếng Anh)
+- "name": ưu tiên giữ nguyên tên tiếng Anh chính thức đầy đủ của cuộc thi (không tự rút gọn hay dịch sang tiếng Việt)
 - "region": ghi "VN" nếu cuộc thi tổ chức tại Việt Nam hoặc dành riêng cho sinh viên/dev Việt Nam; ghi "INTL" nếu là cuộc thi quốc tế/khu vực (Devpost, Unstop, DoraHacks, Malaysia, Singapore, online global...)
 - "type": ghi ngắn gọn 1 trong các nhãn: "Website gốc / Nền tảng", "Bài đăng MXH", hoặc "Tin báo chí"
 - "deadline": hạn đăng ký nếu thấy trong mô tả, không rõ thì ghi "Chưa rõ"
+- "deadline_iso": quy đổi hạn đăng ký sang định dạng YYYY-MM-DD (nếu bài chỉ ghi ngày/tháng như "12/12" không ghi năm thì mặc định hiểu là năm hiện tại 2026). Nếu thực sự không có thông tin ngày tháng thì trả về null.
 - "summary": tóm tắt 1-2 câu bằng tiếng Việt (quy mô, đối tượng, giải thưởng nếu có)
-- "deadline_iso": quy đổi hạn đăng ký sang định dạng YYYY-MM-DD (nếu bài chỉ ghi ngày/tháng như "12/12" không ghi năm thì mặc định hiểu là năm hiện tại 2026). Nếu thực sự không có bất kỳ thông tin ngày tháng nào thì trả về null.
+
 Nếu không có mục nào phù hợp, trả về [].
 """
-for attempt in range(3):
+
+    for attempt in range(3):
         try:
             response = client.models.generate_content(
                 model="gemini-3.5-flash-lite",
@@ -192,11 +193,10 @@ for attempt in range(3):
         except Exception as e:
             print(f"[Gemini Batch] Lỗi lần {attempt + 1}: {e}")
             if "503" in str(e) or "UNAVAILABLE" in str(e) or "429" in str(e):
-                time.sleep(5 * (attempt + 1))  # Chờ 5s, 10s, 15s rồi thử lại
+                time.sleep(5 * (attempt + 1))
             else:
                 return None
-return None
-
+    return None
 
 # ---------- 4. Telegram Bot ----------
 def send_telegram_message(text: str):
