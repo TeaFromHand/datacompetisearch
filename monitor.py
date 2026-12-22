@@ -114,7 +114,7 @@ def fetch_from_serper(search_configs: list[dict]) -> list[dict]:
     for cfg in search_configs:
         payload = {
             "q": cfg["q"],
-            "tbs": "qdr:m",  # Chỉ lấy bài viết/sự kiện trong 1 tháng gần nhất
+            "tbs": "qdr:w", 
             "num": 10,
         }
         if cfg.get("gl"):
