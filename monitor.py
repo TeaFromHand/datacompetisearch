@@ -2,10 +2,10 @@ import os
 import sqlite3
 import json
 import time
+import difflib
 from datetime import datetime
 import requests
 import feedparser
-import difflib
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -41,14 +41,24 @@ def is_seen(conn, url: str) -> bool:
     return cur.fetchone() is not None
 
 
-def get_seen_names(conn) -> list[str]:
+def get_seen_names(conn) -> list[tuple[str, str]]:
     cur = conn.execute("SELECT title FROM seen_urls WHERE title LIKE 'NAME::%'")
-    return [row[0].replace("NAME::", "", 1) for row in cur.fetchall()]
+    entries = []
+    for (title,) in cur.fetchall():
+        raw = title.replace("NAME::", "", 1)
+        norm = "".join(c for c in raw.lower() if c.isalnum())
+        entries.append((norm, raw))
+    return entries
 
-def is_similar_name(norm_name: str, raw_name: str, seen_entries: list[tuple[str, str]], threshold: float = 0.6) -> bool:
+
+def is_similar_name(
+    norm_name: str,
+    raw_name: str,
+    seen_entries: list[tuple[str, str]],
+    threshold: float = 0.6,
+) -> bool:
     if not norm_name:
         return False
-    # Chuẩn hóa: bỏ dấu, viết liền để bắt "Hong Kong" == "Hongkong"
     compact_new = raw_name.lower().replace(" ", "")
     words_new = {w.rstrip("s") for w in raw_name.lower().split() if len(w) > 2}
 
@@ -61,11 +71,11 @@ def is_similar_name(norm_name: str, raw_name: str, seen_entries: list[tuple[str,
             return True
         words_old = {w.rstrip("s") for w in old_raw.lower().split() if len(w) > 2}
         if words_new and words_old:
-            # Kiểm tra xem mọi từ khóa bên ngắn có nằm gần hết trong bên dài không
             overlap = len(words_new & words_old) / min(len(words_new), len(words_old))
             if overlap >= 0.7:
                 return True
     return False
+
 
 def mark_seen(conn, url: str, title: str):
     conn.execute(
@@ -135,11 +145,13 @@ def fetch_from_serper(search_configs: list[dict]) -> list[dict]:
     return items
 
 
+# ---------- 3. Gemini Batching: Lọc thông minh, phân loại VN/INTL, retry 503 ----------
 def analyze_batch_with_gemini(items: list[dict]) -> list[dict] | None:
     if not items:
         return []
 
     today_str = datetime.now().strftime("%Y-%m-%d")
+    current_year = datetime.now().year
     articles_text = ""
     for i, item in enumerate(items):
         articles_text += (
@@ -172,7 +184,7 @@ Trả về JSON array (mảng JSON) chỉ gồm các mục phù hợp. Mọi n�
 - "region": ghi "VN" nếu cuộc thi tổ chức tại Việt Nam hoặc dành riêng cho sinh viên/dev Việt Nam; ghi "INTL" nếu là cuộc thi quốc tế/khu vực (Devpost, Unstop, DoraHacks, Malaysia, Singapore, online global...)
 - "type": ghi ngắn gọn 1 trong các nhãn: "Website gốc / Nền tảng", "Bài đăng MXH", hoặc "Tin báo chí"
 - "deadline": hạn đăng ký nếu thấy trong mô tả, không rõ thì ghi "Chưa rõ"
-- "deadline_iso": quy đổi hạn đăng ký sang định dạng YYYY-MM-DD (nếu bài chỉ ghi ngày/tháng như "12/12" không ghi năm thì mặc định hiểu là năm hiện tại 2026). Nếu thực sự không có thông tin ngày tháng thì trả về null.
+- "deadline_iso": quy đổi hạn đăng ký sang định dạng YYYY-MM-DD (nếu bài chỉ ghi ngày/tháng như "12/12" không ghi năm thì mặc định hiểu là năm {current_year}). Nếu thực sự không có thông tin ngày tháng thì trả về null.
 - "summary": tóm tắt 1-2 câu bằng tiếng Việt (quy mô, đối tượng, giải thưởng nếu có)
 
 Nếu không có mục nào phù hợp, trả về [].
@@ -198,6 +210,7 @@ Nếu không có mục nào phù hợp, trả về [].
                 return None
     return None
 
+
 # ---------- 4. Telegram Bot ----------
 def send_telegram_message(text: str):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -218,8 +231,8 @@ def send_telegram_message(text: str):
 # ---------- Main Pipeline ----------
 def main():
     conn = init_db()
+    today_str = datetime.now().strftime("%Y-%m-%d")
 
-    # Cấu hình truy vấn: ưu tiên nguồn Việt Nam trước
     search_configs = [
         # 1. Website gốc / trang sự kiện tại Việt Nam
         {
@@ -260,7 +273,6 @@ def main():
 
     # Lọc trùng URL trong cùng 1 lần chạy và bỏ qua URL đã lưu trong DB
     seen_in_run = set()
-    seen_names_db = get_seen_names(conn)
     candidates = []
     for item in raw_items:
         url = item["url"]
@@ -274,6 +286,7 @@ def main():
     vn_results = []
     intl_results = []
     sent_names_in_run = set()
+    seen_names_db = get_seen_names(conn)
     BATCH_SIZE = 20
 
     for i in range(0, len(candidates), BATCH_SIZE):
@@ -283,7 +296,7 @@ def main():
             print("[Warning] Bỏ qua đánh dấu DB cho lô này để lần sau quét lại.")
             continue
 
-        # Chỉ lưu DB sau khi AI thực sự đọc thành công lô bài
+        # Chỉ lưu URL đã quét vào DB khi AI xử lý thành công lô bài
         for item in batch:
             mark_seen(conn, item["url"], item["title"])
 
@@ -297,17 +310,24 @@ def main():
             item = batch[idx]
             comp_name = res.get("name", item["title"]).strip()
             norm_name = "".join(c for c in comp_name.lower() if c.isalnum())
+            deadline_iso = res.get("deadline_iso")
 
-            if is_similar_name(norm_name, list(sent_names_in_run) + seen_names_db):
+            print(
+                f"[AI] {comp_name} | region={res.get('region')} | "
+                f"deadline={res.get('deadline')} | iso={deadline_iso}"
+            )
+
+            # Chặn cứng các cuộc thi đã quá hạn đăng ký
+            if deadline_iso and isinstance(deadline_iso, str) and len(deadline_iso) == 10:
+                if deadline_iso < today_str:
+                    print(f"[Skip hết hạn] {comp_name} ({deadline_iso})")
+                    continue
+
+            # Chống trùng mờ theo tên cả trong lần chạy này lẫn các lần chạy trước
+            if is_similar_name(norm_name, comp_name, list(sent_names_in_run) + seen_names_db):
                 print(f"[Skip trùng tên] {comp_name}")
                 continue
 
-            today_str = datetime.now().strftime("%Y-%m-%d")
-            deadline_iso = res.get("deadline_iso")
-            if deadline_iso and isinstance(deadline_iso, str) and len(deadline_iso) == 10:
-                if deadline_iso < today_str:
-                    continue  # Chặn cứng 100% các cuộc thi đã quá hạn
-                    
             entry = (item, res, comp_name, norm_name)
             if res.get("region") == "VN":
                 vn_results.append(entry)
@@ -332,12 +352,14 @@ def main():
             f"🔗 <a href=\"{item['url']}\">Xem chi tiết & đăng ký</a>"
         )
         send_telegram_message(msg)
-        sent_names_in_run.add(norm_name)
-        mark_seen(conn, f"name://{norm_name}", f"NAME::{norm_name}")
+        sent_names_in_run.add((norm_name, comp_name))
+        mark_seen(conn, f"name://{norm_name}", f"NAME::{comp_name}")
         new_count += 1
 
-    print(f"Hoàn tất! (VN: {len(vn_results)} | Quốc tế: {len(intl_results)}) -> Đã gửi {new_count} cuộc thi.")
-    print(f"[AI] {comp_name} | region={res.get('region')} | deadline={res.get('deadline')} | iso={deadline_iso}")
+    print(
+        f"Hoàn tất! (VN: {len(vn_results)} | Quốc tế: {len(intl_results)}) "
+        f"-> Đã gửi {new_count} cuộc thi."
+    )
     conn.close()
 
 
