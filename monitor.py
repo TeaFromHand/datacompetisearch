@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import json
 import time
@@ -217,6 +218,50 @@ Nếu không có mục nào phù hợp, trả về [].
     return None
 
 
+def verify_deadline_from_url(url: str, comp_name: str, today_str: str) -> dict:
+    """Tải trực tiếp HTML trang cuộc thi (nếu là web thường) để kiểm tra còn mở đơn hay đã hết hạn."""
+    if any(domain in url for domain in ["facebook.com", "linkedin.com"]):
+        return {"is_open": True, "deadline": None, "deadline_iso": None}
+
+    try:
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+        resp = requests.get(url, headers=headers, timeout=8)
+        if resp.status_code != 200:
+            return {"is_open": True, "deadline": None, "deadline_iso": None}
+
+        # Lọc bỏ thẻ script/style và HTML để lấy text thuần (tối đa 8000 ký tự)
+        text = re.sub(r"<(script|style).*?>.*?</\1>", " ", resp.text, flags=re.S | re.I)
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = re.sub(r"\s+", " ", text).strip()[:8000]
+
+        prompt = f"""
+Hôm nay là ngày {today_str}.
+Đây là nội dung thực tế trích từ trang web của cuộc thi "{comp_name}":
+\"\"\"
+{text}
+\"\"\"
+
+Hãy kiểm tra xem cuộc thi này CÒN MỞ ĐƠN đăng ký tính đến ngày {today_str} hay KHÔNG.
+Trả về JSON object gồm:
+- "is_open": false nếu trang ghi đã đóng đơn, đã kết thúc, đã diễn ra vòng chung kết/trao giải, hoặc hạn đăng ký trước ngày {today_str}. Trả về true nếu còn mở đơn hoặc không đủ thông tin để khẳng định đã đóng.
+- "deadline": hạn đăng ký tìm thấy trên trang (nếu không thấy ghi "Chưa rõ")
+- "deadline_iso": YYYY-MM-DD (nếu không rõ trả về null)
+"""
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                temperature=0.0,
+            ),
+        )
+        data = json.loads(response.text)
+        return data if isinstance(data, dict) else {"is_open": True}
+    except Exception as e:
+        print(f"[Verify URL] Không đọc được {url}: {e}")
+        return {"is_open": True, "deadline": None, "deadline_iso": None}
+
+
 # ---------- 4. Telegram Bot ----------
 def send_telegram_message(text: str):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -349,6 +394,21 @@ def main():
 
     new_count = 0
     for item, res, comp_name, norm_name in final_list:
+        # Bước xác minh trực tiếp trên trang web gốc nếu snippet không ghi rõ hạn đăng ký
+        if res.get("deadline", "Chưa rõ") == "Chưa rõ":
+            check = verify_deadline_from_url(item["url"], comp_name, today_str)
+            if check.get("is_open") is False:
+                print(f"[Skip thực tế đã đóng] {comp_name} ({check.get('deadline')})")
+                mark_seen(conn, f"name://{norm_name}", f"NAME::{comp_name}")
+                continue
+            if check.get("deadline_iso") and isinstance(check["deadline_iso"], str) and len(check["deadline_iso"]) == 10:
+                if check["deadline_iso"] < today_str:
+                    print(f"[Skip hết hạn từ web] {comp_name} ({check['deadline_iso']})")
+                    mark_seen(conn, f"name://{norm_name}", f"NAME::{comp_name}")
+                    continue
+            if check.get("deadline") and check["deadline"] != "Chưa rõ":
+                res["deadline"] = check["deadline"]
+
         flag = "🇻🇳" if res.get("region") == "VN" else "🌍"
         msg = (
             f"{flag} <b>{comp_name}</b>\n"
