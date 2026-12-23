@@ -20,7 +20,21 @@ SERPER_API_KEY = os.getenv("SERPER_API_KEY")
 GOOGLE_ALERTS_RSS = os.getenv("GOOGLE_ALERTS_RSS")
 
 DB_PATH = "competitions.db"
+SOCIAL_DOMAINS = (
+    "facebook.com",
+    "fb.com",
+    "linkedin.com",
+    "instagram.com",
+    "threads.net",
+    "x.com",
+    "twitter.com",
+)
 client = genai.Client(api_key=GEMINI_API_KEY)
+
+
+def is_social_url(url: str) -> bool:
+    url_lower = url.lower()
+    return any(domain in url_lower for domain in SOCIAL_DOMAINS)
 
 
 # ---------- 1. SQLite: Chống trùng theo cả URL và Tên cuộc thi ----------
@@ -148,7 +162,52 @@ def fetch_from_serper(search_configs: list[dict]) -> list[dict]:
     return items
 
 
-# ---------- 3. Gemini Batching: Lọc thông minh, phân loại VN/INTL, retry 503 ----------
+def find_official_url(comp_name: str, region: str) -> str | None:
+    """Từ tên cuộc thi trên MXH, tự tìm link website gốc / nền tảng đăng ký qua Serper."""
+    if not SERPER_API_KEY or not comp_name:
+        return None
+
+    exclude_social = (
+        "-site:facebook.com -site:linkedin.com -site:instagram.com "
+        "-site:threads.net -site:x.com -site:twitter.com -site:tiktok.com"
+    )
+    query = f'"{comp_name}" (register OR apply OR "đăng ký" OR hackathon OR competition) {exclude_social}'
+    payload = {"q": query, "num": 5}
+    if region == "VN":
+        payload["gl"] = "vn"
+        payload["hl"] = "vi"
+
+    try:
+        resp = requests.post(
+            "https://google.serper.dev/search",
+            headers={"X-API-KEY": SERPER_API_KEY, "Content-Type": "application/json"},
+            json=payload,
+            timeout=12,
+        )
+        if resp.status_code != 200:
+            return None
+        organic = resp.json().get("organic", [])
+        if not organic:
+            return None
+
+        # Ưu tiên các nền tảng thi đấu hoặc trang chính thức
+        preferred_hosts = ("devpost.com", "unstop.com", "dorahacks.io", "kaggle.com", "lu.ma", "eventbrite.com")
+        for r in organic:
+            link = r.get("link", "")
+            if any(h in link.lower() for h in preferred_hosts):
+                return link
+
+        # Nếu không thuộc nền tảng lớn, lấy kết quả đứng đầu không phải MXH
+        for r in organic:
+            link = r.get("link", "")
+            if link and not is_social_url(link):
+                return link
+    except Exception as e:
+        print(f"[Find Official URL] Lỗi tìm link gốc cho {comp_name}: {e}")
+    return None
+
+
+# ---------- 3. Gemini Batching + Đọc sâu trang gốc ----------
 def analyze_batch_with_gemini(items: list[dict]) -> list[dict] | None:
     if not items:
         return []
@@ -218,34 +277,36 @@ Nếu không có mục nào phù hợp, trả về [].
     return None
 
 
-def verify_deadline_from_url(url: str, comp_name: str, today_str: str) -> dict:
-    """Tải trực tiếp HTML trang cuộc thi (nếu là web thường) để kiểm tra còn mở đơn hay đã hết hạn."""
-    if any(domain in url for domain in ["facebook.com", "linkedin.com"]):
-        return {"is_open": True, "deadline": None, "deadline_iso": None}
+def enrich_from_official_url(url: str, comp_name: str, today_str: str) -> dict:
+    """Tải HTML trang gốc để xác minh khớp cuộc thi, kiểm tra hạn thật và trích xuất thông tin đầy đủ."""
+    if is_social_url(url):
+        return {"is_match": False}
 
     try:
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-        resp = requests.get(url, headers=headers, timeout=8)
+        resp = requests.get(url, headers=headers, timeout=10)
         if resp.status_code != 200:
-            return {"is_open": True, "deadline": None, "deadline_iso": None}
+            return {"is_match": False}
 
-        # Lọc bỏ thẻ script/style và HTML để lấy text thuần (tối đa 8000 ký tự)
         text = re.sub(r"<(script|style).*?>.*?</\1>", " ", resp.text, flags=re.S | re.I)
         text = re.sub(r"<[^>]+>", " ", text)
-        text = re.sub(r"\s+", " ", text).strip()[:8000]
+        text = re.sub(r"\s+", " ", text).strip()[:10000]
+        if len(text) < 100:
+            return {"is_match": False}
 
         prompt = f"""
 Hôm nay là ngày {today_str}.
-Đây là nội dung thực tế trích từ trang web của cuộc thi "{comp_name}":
+Đây là nội dung trích từ trang web {url} để đối chiếu cho cuộc thi "{comp_name}":
 \"\"\"
 {text}
 \"\"\"
 
-Hãy kiểm tra xem cuộc thi này CÒN MỞ ĐƠN đăng ký tính đến ngày {today_str} hay KHÔNG.
-Trả về JSON object gồm:
-- "is_open": false nếu trang ghi đã đóng đơn, đã kết thúc, đã diễn ra vòng chung kết/trao giải, hoặc hạn đăng ký trước ngày {today_str}. Trả về true nếu còn mở đơn hoặc không đủ thông tin để khẳng định đã đóng.
-- "deadline": hạn đăng ký tìm thấy trên trang (nếu không thấy ghi "Chưa rõ")
+Hãy kiểm tra và trích xuất thông tin đầy đủ bằng tiếng Việt. Trả về JSON object gồm:
+- "is_match": true nếu trang web này thực sự là trang thông tin/đăng ký của đúng cuộc thi "{comp_name}"; false nếu là trang không liên quan.
+- "is_open": false nếu trang ghi đã đóng đơn, đã kết thúc, đã trao giải, hoặc hạn đăng ký trước ngày {today_str}. Trả về true nếu còn mở đơn hoặc không đủ thông tin khẳng định đã đóng.
+- "deadline": hạn đăng ký chính xác tìm thấy trên trang (nếu không thấy ghi "Chưa rõ")
 - "deadline_iso": YYYY-MM-DD (nếu không rõ trả về null)
+- "summary": tóm tắt đầy đủ trong 2-3 câu bằng tiếng Việt (nêu rõ: đối tượng tham gia, hình thức online/offline, chủ đề chính, giải thưởng nếu có). Nếu trang không có thêm thông tin hữu ích thì trả về null.
 """
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
@@ -256,10 +317,10 @@ Trả về JSON object gồm:
             ),
         )
         data = json.loads(response.text)
-        return data if isinstance(data, dict) else {"is_open": True}
+        return data if isinstance(data, dict) else {"is_match": False}
     except Exception as e:
-        print(f"[Verify URL] Không đọc được {url}: {e}")
-        return {"is_open": True, "deadline": None, "deadline_iso": None}
+        print(f"[Enrich URL] Không đọc được {url}: {e}")
+        return {"is_match": False}
 
 
 # ---------- 4. Telegram Bot ----------
@@ -347,7 +408,6 @@ def main():
             print("[Warning] Bỏ qua đánh dấu DB cho lô này để lần sau quét lại.")
             continue
 
-        # Chỉ lưu URL đã quét vào DB khi AI xử lý thành công lô bài
         for item in batch:
             mark_seen(conn, item["url"], item["title"])
 
@@ -380,7 +440,7 @@ def main():
                 continue
 
             entry = (item, res, comp_name, norm_name)
-            sent_names_in_run.add((norm_name, comp_name))  # Chặn trùng ngay cho các lô sau
+            sent_names_in_run.add((norm_name, comp_name))
             if res.get("region") == "VN":
                 vn_results.append(entry)
             else:
@@ -394,29 +454,56 @@ def main():
 
     new_count = 0
     for item, res, comp_name, norm_name in final_list:
-        # Bước xác minh trực tiếp trên trang web gốc nếu snippet không ghi rõ hạn đăng ký
-        if res.get("deadline", "Chưa rõ") == "Chưa rõ":
-            check = verify_deadline_from_url(item["url"], comp_name, today_str)
-            if check.get("is_open") is False:
-                print(f"[Skip thực tế đã đóng] {comp_name} ({check.get('deadline')})")
-                mark_seen(conn, f"name://{norm_name}", f"NAME::{comp_name}")
-                continue
-            if check.get("deadline_iso") and isinstance(check["deadline_iso"], str) and len(check["deadline_iso"]) == 10:
-                if check["deadline_iso"] < today_str:
-                    print(f"[Skip hết hạn từ web] {comp_name} ({check['deadline_iso']})")
+        official_url = item["url"]
+        post_url = None
+
+        # Nếu là bài đăng MXH (LinkedIn, Facebook, Instagram...), tự truy tìm link gốc
+        if is_social_url(item["url"]):
+            post_url = item["url"]
+            found_url = find_official_url(comp_name, res.get("region", "INTL"))
+            if found_url:
+                print(f"[Found Official] {comp_name} -> {found_url}")
+                official_url = found_url
+
+        # Đọc sâu trang gốc (nếu không phải MXH) để kiểm tra hạn thật + lấy thông tin đầy đủ
+        if not is_social_url(official_url):
+            info = enrich_from_official_url(official_url, comp_name, today_str)
+            if info.get("is_match") is False:
+                # Trang tìm được không khớp cuộc thi -> quay về dùng link bài đăng ban đầu
+                if post_url:
+                    official_url = post_url
+                    post_url = None
+            else:
+                if info.get("is_open") is False:
+                    print(f"[Skip thực tế đã đóng] {comp_name} ({info.get('deadline')})")
                     mark_seen(conn, f"name://{norm_name}", f"NAME::{comp_name}")
                     continue
-            if check.get("deadline") and check["deadline"] != "Chưa rõ":
-                res["deadline"] = check["deadline"]
+                d_iso = info.get("deadline_iso")
+                if d_iso and isinstance(d_iso, str) and len(d_iso) == 10 and d_iso < today_str:
+                    print(f"[Skip hết hạn từ web gốc] {comp_name} ({d_iso})")
+                    mark_seen(conn, f"name://{norm_name}", f"NAME::{comp_name}")
+                    continue
+                if info.get("deadline") and info["deadline"] != "Chưa rõ":
+                    res["deadline"] = info["deadline"]
+                if info.get("summary"):
+                    res["summary"] = info["summary"]
 
         flag = "🇻🇳" if res.get("region") == "VN" else "🌍"
+        if post_url and official_url != post_url:
+            links_block = (
+                f"🔗 <a href=\"{official_url}\">Trang chính thức & đăng ký</a>\n"
+                f"📌 <a href=\"{post_url}\">Bài đăng gốc ({item['source']})</a>"
+            )
+        else:
+            links_block = f"🔗 <a href=\"{official_url}\">Xem chi tiết & đăng ký</a>"
+
         msg = (
             f"{flag} <b>{comp_name}</b>\n"
             f"🏷 <b>Loại:</b> {res.get('type', item['source'])}\n"
             f"⏰ <b>Hạn đăng ký:</b> {res.get('deadline', 'Chưa rõ')}\n"
             f"📝 <b>Tóm tắt:</b> {res.get('summary', '')}\n"
             f"🔎 <i>Nguồn: {item['source']}</i>\n"
-            f"🔗 <a href=\"{item['url']}\">Xem chi tiết & đăng ký</a>"
+            f"{links_block}"
         )
         send_telegram_message(msg)
         mark_seen(conn, f"name://{norm_name}", f"NAME::{comp_name}")
