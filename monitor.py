@@ -98,6 +98,7 @@ def fetch_from_google_alerts(rss_urls_str: str) -> list[dict]:
                 "title": entry.get("title", ""),
                 "url": entry.get("link", ""),
                 "snippet": entry.get("summary", ""),
+                "date": entry.get("published", ""),
                 "source": "Google Alerts RSS",
             })
     return items
@@ -114,7 +115,7 @@ def fetch_from_serper(search_configs: list[dict]) -> list[dict]:
     for cfg in search_configs:
         payload = {
             "q": cfg["q"],
-            "tbs": "qdr:w", 
+            "tbs": "qdr:w",  # Chỉ lấy bài viết/sự kiện trong 7 ngày gần nhất
             "num": 10,
         }
         if cfg.get("gl"):
@@ -138,6 +139,7 @@ def fetch_from_serper(search_configs: list[dict]) -> list[dict]:
                     "title": r.get("title", ""),
                     "url": r.get("link", ""),
                     "snippet": r.get("snippet", ""),
+                    "date": r.get("date", ""),
                     "source": cfg["label"],
                 })
         except Exception as e:
@@ -156,6 +158,7 @@ def analyze_batch_with_gemini(items: list[dict]) -> list[dict] | None:
     for i, item in enumerate(items):
         articles_text += (
             f"[{i}] Nguồn: {item['source']}\n"
+            f"    Ngày đăng (ước tính): {item.get('date') or 'Không rõ'}\n"
             f"    Tiêu đề: {item['title']}\n"
             f"    Mô tả: {item['snippet']}\n"
             f"    Link: {item['url']}\n"
@@ -169,6 +172,9 @@ Bạn là trợ lý săn cuộc thi Data Science, AI, Machine Learning, Hackatho
 Hãy đọc {len(items)} kết quả dưới đây và CHỈ CHỌN các cuộc thi ĐANG MỞ ĐƠN hoặc SẮP DIỄN RA:
 - Ưu tiên cao nhất: Link website chính thức của cuộc thi, nền tảng (Devpost, Kaggle, Unstop, DoraHacks), hoặc bài đăng mở đơn trên Facebook/LinkedIn.
 - Nếu trong danh sách có NHIỀU BÀI viết về CÙNG 1 CUỘC THI, CHỈ CHỌN DUY NHẤT 1 bài tốt nhất (ưu tiên: Website gốc/Nền tảng > Bài đăng MXH > Tin báo chí).
+- CHÚ Ý `Ngày đăng (ước tính)`:
+  * Nếu bài đăng ghi tương đối như "còn 1 ngày", "last day", "closing tomorrow" nhưng `Ngày đăng (ước tính)` là từ vài ngày trước (ví dụ 3-5 days ago) khiến hạn thực tế đã rơi vào trước ngày {today_str}, hãy LOẠI BỎ.
+  * Nếu `Ngày đăng (ước tính)` cho thấy bài viết quá cũ hoặc đã qua hạn thì LOẠI BỎ.
 - LOẠI BỎ hoàn toàn:
   * Cuộc thi CHỈ dành cho học sinh phổ thông (tiểu học, THCS, THPT, lớp 1-12, high school, K-12, kids, teen, junior).
   * Tin tổng kết, trao giải, vinh danh, thí sinh thắng giải, bài viết về cuộc thi đã kết thúc.
@@ -183,7 +189,7 @@ Trả về JSON array (mảng JSON) chỉ gồm các mục phù hợp. Mọi n�
 - "name": ưu tiên giữ nguyên tên tiếng Anh chính thức đầy đủ của cuộc thi (không tự rút gọn hay dịch sang tiếng Việt)
 - "region": ghi "VN" nếu cuộc thi tổ chức tại Việt Nam hoặc dành riêng cho sinh viên/dev Việt Nam; ghi "INTL" nếu là cuộc thi quốc tế/khu vực (Devpost, Unstop, DoraHacks, Malaysia, Singapore, online global...)
 - "type": ghi ngắn gọn 1 trong các nhãn: "Website gốc / Nền tảng", "Bài đăng MXH", hoặc "Tin báo chí"
-- "deadline": hạn đăng ký nếu thấy trong mô tả, không rõ thì ghi "Chưa rõ"
+- "deadline": hạn đăng ký tính theo ngày dương lịch nếu xác định được (dựa cả vào mô tả và ngày đăng ước tính), không rõ thì ghi "Chưa rõ"
 - "deadline_iso": quy đổi hạn đăng ký sang định dạng YYYY-MM-DD (nếu bài chỉ ghi ngày/tháng như "12/12" không ghi năm thì mặc định hiểu là năm {current_year}). Nếu thực sự không có thông tin ngày tháng thì trả về null.
 - "summary": tóm tắt 1-2 câu bằng tiếng Việt (quy mô, đối tượng, giải thưởng nếu có)
 
@@ -314,7 +320,7 @@ def main():
 
             print(
                 f"[AI] {comp_name} | region={res.get('region')} | "
-                f"deadline={res.get('deadline')} | iso={deadline_iso}"
+                f"date={item.get('date')} | deadline={res.get('deadline')} | iso={deadline_iso}"
             )
 
             # Chặn cứng các cuộc thi đã quá hạn đăng ký
