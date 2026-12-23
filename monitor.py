@@ -171,7 +171,8 @@ def find_official_url(comp_name: str, region: str) -> str | None:
         "-site:facebook.com -site:linkedin.com -site:instagram.com "
         "-site:threads.net -site:x.com -site:twitter.com -site:tiktok.com"
     )
-    query = f'"{comp_name}" (register OR apply OR "đăng ký" OR hackathon OR competition) {exclude_social}'
+    # Không dùng ngoặc kép cứng quanh comp_name để tránh sót khi tên hơi lệch 1-2 từ
+    query = f'{comp_name} (register OR apply OR "đăng ký" OR hackathon OR competition) {exclude_social}'
     payload = {"q": query, "num": 5}
     if region == "VN":
         payload["gl"] = "vn"
@@ -190,14 +191,19 @@ def find_official_url(comp_name: str, region: str) -> str | None:
         if not organic:
             return None
 
-        # Ưu tiên các nền tảng thi đấu hoặc trang chính thức
-        preferred_hosts = ("devpost.com", "unstop.com", "dorahacks.io", "kaggle.com", "lu.ma", "eventbrite.com")
+        preferred_hosts = (
+            "devpost.com",
+            "unstop.com",
+            "dorahacks.io",
+            "kaggle.com",
+            "lu.ma",
+            "eventbrite.com",
+        )
         for r in organic:
             link = r.get("link", "")
             if any(h in link.lower() for h in preferred_hosts):
                 return link
 
-        # Nếu không thuộc nền tảng lớn, lấy kết quả đứng đầu không phải MXH
         for r in organic:
             link = r.get("link", "")
             if link and not is_social_url(link):
@@ -205,6 +211,32 @@ def find_official_url(comp_name: str, region: str) -> str | None:
     except Exception as e:
         print(f"[Find Official URL] Lỗi tìm link gốc cho {comp_name}: {e}")
     return None
+
+
+def fetch_clean_page_text(url: str) -> str:
+    """Đọc nội dung trang web (hỗ trợ cả web JS/SPA bằng Jina Reader, dự phòng requests thường)."""
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+
+    # Cách 1: Jina Reader (render được JavaScript, trả về Markdown sạch)
+    try:
+        jina_resp = requests.get(f"https://r.jina.ai/{url}", headers=headers, timeout=15)
+        if jina_resp.status_code == 200 and len(jina_resp.text.strip()) > 150:
+            return jina_resp.text.strip()[:15000]
+    except Exception as e:
+        print(f"[Jina Reader] Fallback sang requests thường cho {url}: {e}")
+
+    # Cách 2: Dự phòng tải HTML trực tiếp
+    try:
+        resp = requests.get(url, headers=headers, timeout=10)
+        if resp.status_code != 200:
+            return ""
+        text = re.sub(r"<(script|style).*?>.*?</\1>", " ", resp.text, flags=re.S | re.I)
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        return text[:15000]
+    except Exception as e:
+        print(f"[Direct Fetch] Không đọc được {url}: {e}")
+        return ""
 
 
 # ---------- 3. Gemini Batching + Đọc sâu trang gốc ----------
@@ -278,36 +310,29 @@ Nếu không có mục nào phù hợp, trả về [].
 
 
 def enrich_from_official_url(url: str, comp_name: str, today_str: str) -> dict:
-    """Tải HTML trang gốc để xác minh khớp cuộc thi, kiểm tra hạn thật và trích xuất thông tin đầy đủ."""
+    """Đọc sâu trang gốc (kể cả web JS) để xác minh khớp cuộc thi, lấy hạn đăng ký chính xác và tóm tắt đầy đủ."""
     if is_social_url(url):
         return {"is_match": False}
 
-    try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-        resp = requests.get(url, headers=headers, timeout=10)
-        if resp.status_code != 200:
-            return {"is_match": False}
+    text = fetch_clean_page_text(url)
+    if len(text) < 100:
+        return {"is_match": False}
 
-        text = re.sub(r"<(script|style).*?>.*?</\1>", " ", resp.text, flags=re.S | re.I)
-        text = re.sub(r"<[^>]+>", " ", text)
-        text = re.sub(r"\s+", " ", text).strip()[:10000]
-        if len(text) < 100:
-            return {"is_match": False}
-
-        prompt = f"""
+    prompt = f"""
 Hôm nay là ngày {today_str}.
 Đây là nội dung trích từ trang web {url} để đối chiếu cho cuộc thi "{comp_name}":
 \"\"\"
 {text}
 \"\"\"
 
-Hãy kiểm tra và trích xuất thông tin đầy đủ bằng tiếng Việt. Trả về JSON object gồm:
+Hãy kiểm tra kỹ toàn bộ nội dung (đặc biệt các mục Timeline, Schedule, Registration Deadline, Submission Deadline, Hạn đăng ký, Hạn nộp bài) và trả về JSON object gồm:
 - "is_match": true nếu trang web này thực sự là trang thông tin/đăng ký của đúng cuộc thi "{comp_name}"; false nếu là trang không liên quan.
-- "is_open": false nếu trang ghi đã đóng đơn, đã kết thúc, đã trao giải, hoặc hạn đăng ký trước ngày {today_str}. Trả về true nếu còn mở đơn hoặc không đủ thông tin khẳng định đã đóng.
-- "deadline": hạn đăng ký chính xác tìm thấy trên trang (nếu không thấy ghi "Chưa rõ")
-- "deadline_iso": YYYY-MM-DD (nếu không rõ trả về null)
+- "is_open": false nếu trang ghi đã đóng đơn, đã kết thúc, đã trao giải, hoặc hạn đăng ký/nộp bài cuối cùng trước ngày {today_str}. Trả về true nếu còn mở đơn hoặc không đủ thông tin khẳng định đã đóng.
+- "deadline": hạn đăng ký (hoặc hạn nộp bài nếu không tách riêng) ghi rõ ngày/tháng/năm bằng tiếng Việt. Nếu thực sự không có bất kỳ mốc ngày nào trên trang thì mới ghi "Chưa rõ".
+- "deadline_iso": quy đổi hạn đăng ký sang định dạng YYYY-MM-DD (nếu không rõ trả về null)
 - "summary": tóm tắt đầy đủ trong 2-3 câu bằng tiếng Việt (nêu rõ: đối tượng tham gia, hình thức online/offline, chủ đề chính, giải thưởng nếu có). Nếu trang không có thêm thông tin hữu ích thì trả về null.
 """
+    try:
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=prompt,
@@ -319,7 +344,7 @@ Hãy kiểm tra và trích xuất thông tin đầy đủ bằng tiếng Việt.
         data = json.loads(response.text)
         return data if isinstance(data, dict) else {"is_match": False}
     except Exception as e:
-        print(f"[Enrich URL] Không đọc được {url}: {e}")
+        print(f"[Enrich URL] Lỗi Gemini cho {url}: {e}")
         return {"is_match": False}
 
 
@@ -469,7 +494,6 @@ def main():
         if not is_social_url(official_url):
             info = enrich_from_official_url(official_url, comp_name, today_str)
             if info.get("is_match") is False:
-                # Trang tìm được không khớp cuộc thi -> quay về dùng link bài đăng ban đầu
                 if post_url:
                     official_url = post_url
                     post_url = None
